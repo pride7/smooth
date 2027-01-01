@@ -376,7 +376,9 @@ impl App {
         let Some((win, to)) = self.shown.cargo.take().and_then(|c| Some((c.win, c.to?))) else { return };
         if wins::move_to(win, &to) {
             if !self.run.hands_off {
+                let before = wins::foreground();
                 wins::front(win);
+                self.see_to(win, before);
             }
             self.after(Tick::Windows, 200);
         } else {
@@ -594,7 +596,7 @@ impl App {
                 Some(Reach::Window(w)) => {
                     self.close(false);
                     if !self.run.hands_off {
-                        wins::activate(w);
+                        self.bring_forward(w);
                     }
                 }
                 None => {}
@@ -1212,7 +1214,7 @@ impl App {
         if to != now {
             self.close(false);
             self.flipped = Some((to, Instant::now()));
-            wins::activate(to);
+            self.bring_forward(to);
         }
     }
     /// Where a slider stands, if the wheel may turn it.
@@ -1859,7 +1861,7 @@ impl App {
                 let to = self.st.switch.get(self.st.selected).copied();
                 self.end_switch(to.is_none());
                 if let Some(h) = to {
-                    wins::activate(h);
+                    self.bring_forward(h);
                 }
             }
         }

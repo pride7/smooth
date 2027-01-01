@@ -222,6 +222,11 @@ lie on top without the keyboard. So whoever starts something says so (`App::expe
 not come forward, is brought to the front by us. If the keyboard has moved on in the meantime, nothing happens. If no window comes, the keyboard
 goes back to where it was before Start.
 
+Windows can also say yes and leave everything as it was, and a window can be left on top of all others though nobody wanted that, so that no
+other gets in front of it. So 80 ms after a window was asked for on the bar, in Alt+Tab or in Start, we look whether it is there (`wins::arrived`). If what was in
+front still is, we ask once more. If something maximised that is stuck on top covers it, that one loses its place there. Smaller ones
+keep it: somebody may have pinned them, and they can be moved aside.
+
 ## What was copied
 
 `core/stash.rs` keeps the list, `shell/clips.rs` does everything with it. Pictures are saved the way they were copied, each in a folder

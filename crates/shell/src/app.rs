@@ -87,6 +87,8 @@ pub enum Tick {
     Unhover,
     /// Nothing has come of what was started.
     Passing,
+    /// Did the window that was asked for come to the front?
+    Arrived,
     /// Put what was chosen where the user was writing.
     Paste,
     /// The picture of a screenshot reaches the pill.
@@ -335,6 +337,8 @@ pub struct App {
     active: bool,
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
+    /// The window that was asked for last, and what was in front then, until that was tried twice.
+    asked_for: Option<(isize, Option<isize>)>,
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
@@ -522,6 +526,7 @@ impl App {
             soft: false,
             before: 0,
             passing: None,
+            asked_for: None,
             active: false,
             tray_menu: None,
             covered: vec![],
@@ -994,6 +999,15 @@ impl App {
                     }
                 }
             }
+            Tick::Arrived => {
+                if let Some((h, before)) = self.asked_for.take() {
+                    // A slow program gets a second look, but nobody is pushed aside that late.
+                    if !wins::arrived(h, before) && before.is_some() {
+                        self.asked_for = Some((h, None));
+                        self.later(Tick::Arrived, 250);
+                    }
+                }
+            }
             Tick::Haul => self.haul(),
             Tick::Look => {
                 // Win+Shift+Arrow moves a window to another screen without a word.
@@ -1462,11 +1476,25 @@ impl App {
         let Some(p) = self.passing.take() else { return false };
         self.cancel(Tick::Passing);
         // Somebody else has the keyboard by now, most likely the right one.
-        let still = wins::foreground() == p.holder && h != p.holder;
+        let front = wins::foreground();
+        let still = front == p.holder && h != p.holder;
         if still {
-            wins::activate(h);
+            self.bring_forward(h);
+        } else if front == h {
+            self.see_to(h, front);
         }
         still
+    }
+    /// Bring the window that somebody asked for to the front.
+    pub fn bring_forward(&mut self, h: isize) {
+        let before = wins::foreground();
+        wins::activate(h);
+        self.see_to(h, before);
+    }
+    /// Look in a moment whether it came. The program it belongs to may take that long, and is not waited for.
+    pub fn see_to(&mut self, h: isize, before: isize) {
+        self.asked_for = Some((h, Some(before)));
+        self.later(Tick::Arrived, 80);
     }
     /// Tell Windows where the icons of the windows are, so that they go there when they are minimised.
     fn aim(&self) {

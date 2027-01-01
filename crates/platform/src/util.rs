@@ -499,11 +499,10 @@ fn for_dialogs() {
 pub fn foreground(w: HWND) {
     unsafe {
         // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
+        // programs; then only the way Alt+Tab goes is open. It may also take the input and refuse all the same.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
-            let _ = SetForegroundWindow(w);
-        } else if !SetForegroundWindow(w).as_bool() {
+        SendInput(&nothing, size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(w).as_bool() {
             SwitchToThisWindow(w, true);
         }
     }

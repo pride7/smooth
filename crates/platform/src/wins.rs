@@ -318,8 +318,64 @@ pub fn activate(h: isize) {
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
-    // Bring its open dialog, if there is one.
-    crate::util::foreground(unsafe { GetLastActivePopup(hwnd(h)) });
+    crate::util::foreground(face(hwnd(h), unsafe { GetLastActivePopup(hwnd(h)) }));
+}
+/// The open dialog of a window, if there is one. Some programs keep helpers that nobody sees, and Windows may name one of those as
+/// the `last` in use. It would get the keyboard, and the window that was asked for would stay behind the others.
+fn face(w: HWND, last: HWND) -> HWND {
+    if unsafe { IsWindowVisible(last) }.as_bool() && !cloaked(last) {
+        last
+    } else {
+        w
+    }
+}
+
+/// A moment after a window was asked for, see whether it came and is not covered. Windows may say yes and do nothing.
+/// `before`: what was in front then, if it is worth another try. Anything else in front was chosen since.
+pub fn arrived(h: isize, before: Option<isize>) -> bool {
+    let w = hwnd(h);
+    if !exists(h) {
+        return true;
+    }
+    if !minimized(h) && root_owner(foreground()) == root_owner(h) {
+        uncover(w, &covering(w));
+        return true;
+    }
+    if before == Some(foreground()) {
+        front(h);
+    }
+    false
+}
+/// The windows of other programs in front of this one that do not belong there, and whether each of them is stuck on top.
+///
+/// Now and then a window is left on top of all others though nobody wanted that, and then nothing can be brought in front of it. It
+/// looks like one that somebody pinned. But a maximised one leaves no room to see any other on its screen, so it
+/// has to give way to what is asked for. A video in full screen does not, nor does what PowerToys has pinned.
+fn covering(w: HWND) -> Vec<(HWND, bool)> {
+    let on_top = |h: HWND| WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+    if on_top(w) {
+        return vec![];
+    }
+    let (monitor, root) = (monitor_of(id(w)), root_owner(id(w)));
+    let higher = |h: &HWND| unsafe { GetWindow(*h, GW_HWNDPREV).ok() };
+    let pinned = |h: HWND| !unsafe { GetPropW(h, w!("AlwaysOnTop_Pinned")) }.is_invalid();
+    // The order can change while we walk through it.
+    std::iter::successors(higher(&w), higher)
+        .take(1000)
+        .filter(|h| stays(id(*h)) && !unsafe { IsIconic(*h) }.as_bool() && monitor_of(id(*h)) == monitor && root_owner(id(*h)) != root)
+        .map(|h| (h, on_top(h)))
+        .filter(|(h, top)| !top || unsafe { IsZoomed(*h) }.as_bool() && !store_app_above(*h) && !pinned(*h) && fullscreen(id(*h)).is_none())
+        .collect()
+}
+fn uncover(w: HWND, over: &[(HWND, bool)]) {
+    let put = |h, after| unsafe {
+        let _ = SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    };
+    // Behind one that is not on top, it is not on top any more either.
+    over.iter().filter(|o| o.1).for_each(|o| put(o.0, w));
+    if over.iter().any(|o| !o.1) {
+        put(w, HWND_TOP);
+    }
 }
 
 /// Move what is maximised to the room there is now, for each screen: its number, the old room and the new one. Windows does that by
@@ -1140,6 +1196,46 @@ mod tests {
         assert!(!lies_over(low, bar), "not above it by itself");
         for h in [bar, shot, low] {
             let _ = unsafe { DestroyWindow(hwnd(h)) };
+        }
+    }
+    #[test]
+    fn a_helper_nobody_sees_is_no_dialog() {
+        unsafe {
+            let make = |owner| CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), None, WS_POPUP, -9000, -9000, 10, 10, owner, None, None, None).unwrap();
+            let main = make(None);
+            let popup = make(Some(main));
+            assert_eq!(face(main, popup), main);
+            let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+            assert_eq!(face(main, popup), popup);
+            DestroyWindow(main).unwrap();
+        }
+    }
+    #[test]
+    fn what_is_stuck_on_top_gives_way() {
+        unsafe {
+            let make = |ex| CreateWindowExW(WS_EX_APPWINDOW | ex, w!("STATIC"), None, WS_POPUP | WS_VISIBLE, -9000, -9000, 10, 10, None, None, None, None).unwrap();
+            let top = |h| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let maximise = |h| SetWindowLongW(h, GWL_STYLE, GetWindowLongW(h, GWL_STYLE) | (WS_MAXIMIZE | WS_THICKFRAME | WS_CAPTION).0 as i32);
+            let (asked, plain) = (make(WS_EX_NOACTIVATE), make(WS_EX_NOACTIVATE));
+            let (stuck, pinned, small) = (make(WS_EX_TOPMOST), make(WS_EX_TOPMOST), make(WS_EX_TOPMOST));
+            SetPropW(pinned, w!("AlwaysOnTop_Pinned"), Some(HANDLE(1 as _))).unwrap();
+            for h in [stuck, pinned] {
+                maximise(h);
+            }
+            SetWindowPos(plain, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            // There are other windows on the computer this runs on, which are left alone.
+            let ours = || covering(asked).into_iter().filter(|o| [plain, stuck, pinned, small].contains(&o.0)).collect::<Vec<_>>();
+            let over = ours();
+            assert!(over.len() == 2 && over.contains(&(stuck, true)) && over.contains(&(plain, false)), "{over:?}");
+            uncover(asked, &over);
+            assert!(ours().is_empty());
+            assert!(above(id(asked), id(stuck)) && above(id(asked), id(plain)));
+            assert_eq!([asked, stuck, pinned, small].map(top), [false, false, true, true]);
+            assert!(covering(small).is_empty(), "it is on top itself");
+            RemovePropW(pinned, w!("AlwaysOnTop_Pinned")).unwrap();
+            for h in [asked, plain, stuck, pinned, small] {
+                DestroyWindow(h).unwrap();
+            }
         }
     }
     #[test]
